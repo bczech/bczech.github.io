@@ -22,6 +22,7 @@ budowa modelu i jego ocena.
 [[]{.mat-ic .bi .bi-file-earmark-pdf-fill}[Wykład 5: Ocena modelu[51 slajdów · PDF]{.mat-meta}]{.mat-tt}[Pobierz]{.mat-dl}](analiza-danych/wyklad-05-ocena-modelu.pdf){.mat-item}
 [[]{.mat-ic .bi .bi-file-earmark-pdf-fill}[Wykład 6: Modele złożone i cechy[57 slajdów · PDF]{.mat-meta}]{.mat-tt}[Pobierz]{.mat-dl}](analiza-danych/wyklad-06-modele-zlozone-i-cechy.pdf){.mat-item}
 [[]{.mat-ic .bi .bi-file-earmark-pdf-fill}[Wykład 7: Wiarygodność modelu[43 slajdy · PDF]{.mat-meta}]{.mat-tt}[Pobierz]{.mat-dl}](analiza-danych/wyklad-07-wiarygodnosc-modelu.pdf){.mat-item}
+[[]{.mat-ic .bi .bi-file-earmark-pdf-fill}[Wykład 8: Zastosowania i podsumowanie[39 slajdów · PDF]{.mat-meta}]{.mat-tt}[Pobierz]{.mat-dl}](analiza-danych/wyklad-08-zastosowania-i-podsumowanie.pdf){.mat-item}
 :::
 
 ### Ćwiczenia {.mat-sub}
