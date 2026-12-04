@@ -1,0 +1,223 @@
+---
+title: "Ćwiczenia 8 — Modele złożone: drzewa, lasy losowe, boosting, SVM (wersja R)"
+subtitle: "Dane przykładowe: kohorta T2D (QinJ_2012)"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: show
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+Na tym spotkaniu dopasowujemy modele złożone z wykładu 6: drzewo decyzyjne, las losowy,
+boosting i maszynę wektorów nośnych (SVM). Każdy z nich dopasowuje się tym samym wywołaniem `train()`, w którym
+zmieniają się `method` i siatka hiperparametrów (`tuneGrid`). Wszystkie modele oceniamy w tych
+samych pięciu częściach walidacji krzyżowej, miarą AUC (Ćwiczenia 7), i porównujemy
+z regresją logistyczną z Ćwiczeń 6.
+
+Zbiór testowy odkładamy do oceny końcowej na Ćwiczeniach 9. Arkusz najlepiej uruchamiać
+w nowej sesji R (w RStudio: *Session → Restart R*), blok po bloku od początku.
+
+# Punkt wyjścia
+
+Przygotowanie danych i części walidacji jak na Ćwiczeniach 6 i 7. Nowe jest
+`summaryFunction = twoClassSummary`: dzięki temu `train()` liczy w każdej części AUC
+(w wydruku kolumna `ROC`) i według niego wybiera hiperparametry (`metric = "ROC"`).
+
+```{r dane}
+library(caret)                          # podział danych, walidacja krzyżowa, modele
+library(rpart.plot)                     # rysunek drzewa decyzyjnego
+
+# row.names = 1: pierwsza kolumna pliku to nazwy próbek; check.names = FALSE: nazwy taksonów bez zmian
+X <- read.csv("dane/t2d_features.csv", row.names = 1, check.names = FALSE)
+# factor(): zmienna kategoryczna; levels ustala kolejność klas (najpierw control, potem T2D)
+y <- factor(read.csv("dane/t2d_labels.csv")$grupa, levels = c("control", "T2D"))
+
+set.seed(42)                            # ziarno kursu: ten sam podział co na poprzednich ćwiczeniach
+# createDataPartition(): numery 75% próbek do treningu, losowane osobno w każdej klasie
+idx_tr <- createDataPartition(y, p = 0.75, list = FALSE)[, 1]
+X_tr <- X[idx_tr, ]                     # cechy próbek treningowych
+y_tr <- y[idx_tr]                       # klasy próbek treningowych
+X_te <- X[-idx_tr, ]                    # TEST: pozostałe 25% próbek (minus = wszystkie poza treningowymi)
+y_te <- y[-idx_tr]                      # klasy próbek testowych; test odkładamy i nie używamy do Ćwiczeń 9
+
+prevalence_tr <- colMeans(X_tr > 0)     # częstość występowania każdej cechy w treningu
+keep <- names(prevalence_tr)[prevalence_tr >= 0.10]   # nazwy cech obecnych w co najmniej 10% próbek
+
+# CLR: logarytm (z dodaną stałą 1e-6, bo log(0) nie istnieje) minus średnia logarytmów w próbce
+clr <- function(M) {
+  L <- log(as.matrix(M) + 1e-6)         # logarytm każdej wartości
+  L - rowMeans(L)                       # od każdego wiersza (próbki) odejmujemy jego średnią
+}
+Z_tr <- as.data.frame(clr(X_tr[, keep]))   # cechy treningowe po filtrze i CLR (jako tabela)
+colnames(Z_tr) <- sub("^species:", "", colnames(Z_tr))   # krótsze nazwy taksonów na rysunkach
+
+set.seed(42)                            # ziarno: ten sam podział na części co na Ćwiczeniach 6 i 7
+parts <- createFolds(y_tr, k = 5, returnTrain = TRUE)   # 5 części warstwowych
+ctrl <- trainControl(method = "cv", index = parts,      # walidacja na tych częściach
+                     classProbs = TRUE,                 # prawdopodobieństwa klas (potrzebne do AUC)
+                     summaryFunction = twoClassSummary) # w każdej części AUC (kolumna ROC), czułość i swoistość
+```
+
+# 1. Drzewo decyzyjne
+
+Drzewo decyzyjne (ang. *decision tree*) dzieli próbki kolejnymi pytaniami o jedną cechę, np.
+„czy wartość CLR taksonu jest mniejsza od progu?”. Duże drzewo dopasowuje się do szumu, dlatego
+się je przycina. W pakiecie rpart przycinaniem steruje parametr złożoności `cp`: większe `cp`
+daje mniejsze drzewo.
+
+```{r drzewo, fig.width=9, fig.height=5}
+set.seed(42)                            # ziarno: powtarzalny wynik
+m_tree <- train(Z_tr, y_tr, method = "rpart",   # drzewo decyzyjne
+                metric = "ROC", trControl = ctrl,   # wybór cp według średniego AUC, te same części
+                tuneGrid = data.frame(cp = c(0.001, 0.01, 0.05)))   # trzy sprawdzane wartości cp
+m_tree$results[, c("cp", "ROC", "ROCSD")]   # średnie AUC z 5 części (ROC) i odchylenie standardowe (ROCSD)
+rpart.plot(m_tree$finalModel, yes.text = "tak", no.text = "nie")   # drzewo końcowe (cały trening, wybrane cp)
+```
+
+**Na co patrzeć.** Drzewo czyta się od góry: próbka spełniająca warunek przechodzi do lewej gałęzi („tak”).
+W każdym węźle podano przeważającą klasę, odsetek próbek T2D i odsetek wszystkich próbek
+treningowych. Przy innym podziale danych drzewo może zaczynać się od innej cechy.
+
+> **✏️ Zadanie 1.** Dopasować drzewo z jedną wartością `cp = 0.001` (to samo wywołanie
+> z `tuneGrid = data.frame(cp = 0.001)`) i narysować je. Ile ma liści w porównaniu
+> z drzewem powyżej i jakie ma średnie AUC? Czy większe drzewo lepiej rozdziela klasy?
+
+```{r zadanie-1}
+# miejsce na kod do Zadania 1
+
+```
+
+# 2. Las losowy
+
+Las losowy (ang. *random forest*) uśrednia głosy wielu drzew; każde uczy się na losowej
+próbie bootstrapowej (próbki losowane ze zwracaniem) i w każdym podziale rozważa tylko `mtry` losowo wybranych cech. Próbki, które
+nie trafiły do próby danego drzewa, to próbki spoza worka (ang. *out-of-bag*, OOB); błąd na
+nich jest wbudowanym oszacowaniem błędu lasu.
+
+```{r las}
+set.seed(42)                            # ziarno: losowanie prób i cech w lesie
+m_rf <- train(Z_tr, y_tr, method = "rf",  # las losowy (pakiet randomForest)
+              metric = "ROC", trControl = ctrl,   # wybór według AUC, te same części
+              ntree = 300,              # liczba drzew w lesie
+              tuneGrid = data.frame(mtry = c(5, 14, 40)))   # 14 ≈ pierwiastek z liczby cech (wartość domyślna)
+m_rf$results[, c("mtry", "ROC", "ROCSD")]   # średnie AUC dla każdej wartości mtry
+m_rf$finalModel                         # las końcowy: błąd OOB i macierz pomyłek na próbkach OOB
+```
+
+Wykres błędu OOB w zależności od liczby drzew i ważność cech (ang. *feature importance*)
+dają gotowe funkcje:
+
+```{r las-wykresy, fig.width=7, fig.height=4.5}
+plot(m_rf$finalModel, main = "")        # czarna linia: błąd OOB lasu z 1, 2, ..., 300 drzew
+plot(varImp(m_rf), top = 15)            # 15 cech o największej ważności (skala 0–100)
+```
+
+**Na co patrzeć.** Błąd OOB maleje przy pierwszych kilkudziesięciu drzewach, a potem waha się
+wokół jednego poziomu: kolejne drzewa wydłużają obliczenia, ale nie przeuczają lasu. Ważność
+nie ma znaku: nie mówi, czy takson jest liczniejszy w T2D, czy w control.
+
+> **✏️ Zadanie 2.** Dopasować las z `ntree = 50` (to samo wywołanie) i wypisać `$finalModel`.
+> Jak zmienił się błąd OOB w porównaniu z lasem z 300 drzew? Ile drzew wystarczy na tych danych?
+
+```{r zadanie-2}
+# miejsce na kod do Zadania 2
+
+```
+
+# 3. Boosting
+
+Boosting buduje płytkie drzewa po kolei: każde kolejne poprawia błędy dotychczasowego zespołu,
+a jego wkład mnoży się przez tempo uczenia (`shrinkage`). Zbyt wiele drzew prowadzi tu do
+przeuczenia, więc liczbę drzew `n.trees` dobiera się walidacją, razem z głębokością drzewa
+`interaction.depth`.
+
+```{r boosting, fig.width=6, fig.height=4}
+grid_gbm <- expand.grid(n.trees = seq(25, 150, by = 25),   # liczby drzew: 25, 50, ..., 150
+                        interaction.depth = c(1, 3),       # głębokość pojedynczego drzewa
+                        shrinkage = 0.1,                   # tempo uczenia
+                        n.minobsinnode = 10)               # co najmniej 10 próbek w liściu
+set.seed(42)                            # gbm losuje połowę próbek do każdego drzewa
+m_gbm <- train(Z_tr, y_tr, method = "gbm",   # boosting gradientowy
+               metric = "ROC", trControl = ctrl,   # wybór według AUC, te same części
+               tuneGrid = grid_gbm,     # 6 × 2 = 12 kombinacji
+               verbose = FALSE)         # bez wydruku przebiegu uczenia
+m_gbm$bestTune                          # kombinacja o największym średnim AUC
+ggplot(m_gbm)                           # gotowy wykres caret: AUC w zależności od liczby drzew i głębokości
+```
+
+**Na co patrzeć.** Krzywa rosnąca oznacza, że kolejne drzewa jeszcze poprawiają model; płaska
+lub opadająca, że dalsze drzewa dopasowują się głównie do szumu.
+
+🔧 **Do sprawdzenia.** Zmienić `shrinkage = 0.1` na `0.01`. Jak zmienia się przebieg krzywych?
+
+> **✏️ Zadanie 3.** Policzyć rozstęp średnich AUC w siatce (`max()` minus `min()` kolumny
+> `m_gbm$results$ROC`) i średnie odchylenie standardowe (`mean()` kolumny `ROCSD`). Czy wybór
+> liczby drzew i głębokości ma tu duże znaczenie?
+
+```{r zadanie-3}
+# miejsce na kod do Zadania 3
+
+```
+
+# 4. Maszyna wektorów nośnych
+
+Maszyna wektorów nośnych (ang. *support vector machine*, SVM) wyznacza granicę klas o możliwie szerokim marginesie. Parametr
+`C` to kara za próbki w pasie marginesu lub po złej stronie granicy. Wariant liniowy wyznacza
+granicę płaską, a jądro RBF granicę zakrzywioną; parametr `sigma` określa, jak bardzo może się
+wyginać. SVM opiera się na odległościach, więc cechy standaryzujemy wewnątrz walidacji
+(`preProcess`).
+
+```{r svm}
+set.seed(42)                            # ziarno: powtarzalny wynik
+m_svl <- train(Z_tr, y_tr, method = "svmLinear",   # SVM liniowy
+               metric = "ROC", trControl = ctrl,   # wybór według AUC, te same części
+               preProcess = c("center", "scale"),   # standaryzacja w każdej części
+               tuneGrid = data.frame(C = c(0.001, 0.01, 0.1)))   # sprawdzane wartości C
+m_svl$results[, c("C", "ROC", "ROCSD")]   # średnie AUC dla każdej wartości C
+
+set.seed(42)                            # ziarno: powtarzalny wynik
+m_svr <- train(Z_tr, y_tr, method = "svmRadial",   # SVM z jądrem RBF
+               metric = "ROC", trControl = ctrl,   # wybór według AUC, te same części
+               preProcess = c("center", "scale"),   # standaryzacja w każdej części
+               tuneGrid = expand.grid(sigma = c(0.001, 0.003, 0.01), C = c(1, 4)))   # 3 × 2 = 6 kombinacji
+m_svr$results[, c("sigma", "C", "ROC", "ROCSD")]   # średnie AUC dla każdej kombinacji
+```
+
+**Na co patrzeć.** Jeśli najlepsza wartość leży na brzegu siatki (jest najmniejsza lub
+największa ze sprawdzanych), lepsza wartość może leżeć poza siatką.
+
+# 5. Porównanie modeli
+
+Na koniec zestawiamy wszystkie modele z regresją logistyczną na 10 składowych głównych
+z Ćwiczeń 6, ocenianą na tych samych częściach. Model złożony jest wart wyboru tylko wtedy,
+gdy wyraźnie przewyższa prostszy.
+
+```{r porownanie, fig.width=6, fig.height=4}
+ctrl_pca <- trainControl(method = "cv", index = parts, classProbs = TRUE,   # te same części
+                         summaryFunction = twoClassSummary,                 # AUC w każdej części
+                         preProcOptions = list(pcaComp = 10))               # 10 składowych głównych
+m_lr <- train(Z_tr, y_tr, method = "glm", metric = "ROC", trControl = ctrl_pca,   # regresja logistyczna
+              preProcess = c("center", "scale", "pca"))   # standaryzacja i 10 składowych w każdej części
+
+res <- resamples(list(logistyczna = m_lr, drzewo = m_tree, las = m_rf,   # AUC z 5 części dla każdego modelu
+                      boosting = m_gbm, svm_lin = m_svl, svm_rbf = m_svr))   # nazwy = podpisy modeli
+summary(res, metric = "ROC")            # dla każdego modelu: najmniejsze, średnie i największe AUC w części
+bwplot(res, metric = "ROC")             # wykres pudełkowy AUC w częściach
+```
+
+**Na co patrzeć.** AUC modeli strojonych pochodzi z najlepszego punktu siatki, więc jest nieco
+zawyżone przez sam wybór maksimum (wracamy do tego na Ćwiczeniach 9). Różnica średnich mniejsza
+niż rozrzut między częściami nie pozwala wskazać lepszego modelu.
+
+> **✏️ Zadanie 4.** Policzyć, w ilu z pięciu części las losowy ma wyższe AUC niż regresja
+> logistyczna (`sum()` na porównaniu kolumn `res$values[["las~ROC"]]` i
+> `res$values[["logistyczna~ROC"]]`). Czy na tej podstawie warto wybrać model złożony?
+
+```{r zadanie-4}
+# miejsce na kod do Zadania 4
+
+```
