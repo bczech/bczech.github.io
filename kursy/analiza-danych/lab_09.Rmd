@@ -1,0 +1,210 @@
+---
+title: "Ćwiczenia 9 — Regularyzacja, wybór modelu i ocena na teście (wersja R)"
+subtitle: "Dane przykładowe: kohorta T2D (QinJ_2012)"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: show
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+To ostatnie spotkanie części I. Składamy w całość potok, który grupy przeniosą na własne
+kohorty: przygotowanie danych, regresja logistyczna z karą (regularyzacja), drugi kandydat
+(las losowy), wybór jednego modelu w walidacji krzyżowej i jednorazowa ocena na zbiorze
+testowym, odłożonym przed pierwszym dopasowaniem modelu i dotąd nieużywanym.
+
+Arkusz najlepiej uruchamiać w nowej sesji R (w RStudio: *Session → Restart R*), blok po
+bloku od początku.
+
+# Punkt wyjścia
+
+Dane przygotowujemy tak samo jak na poprzednich ćwiczeniach (podział warstwowy, filtr częstości
+występowania, CLR), ale tym razem także zbiór testowy: te same cechy co w treningu (filtr
+wyznaczony na treningu) i CLR. Modele oceniamy miarą AUC, czyli prawdopodobieństwem, że losowo
+wybrana próbka T2D otrzyma od modelu wyższe prawdopodobieństwo T2D niż losowo wybrana próbka
+control (0,5 oznacza zgadywanie, 1 — idealne rozdzielenie klas).
+
+```{r dane}
+library(caret)                          # podział danych, walidacja krzyżowa, modele
+library(glmnet)                         # regresja logistyczna z karą
+library(pROC)                           # krzywa ROC i AUC
+
+# row.names = 1: pierwsza kolumna pliku to nazwy próbek; check.names = FALSE: nazwy taksonów bez zmian
+X <- read.csv("dane/t2d_features.csv", row.names = 1, check.names = FALSE)
+# factor(): zmienna kategoryczna; levels ustala kolejność klas (najpierw control, potem T2D)
+y <- factor(read.csv("dane/t2d_labels.csv")$grupa, levels = c("control", "T2D"))
+
+set.seed(42)                            # ziarno kursu: ten sam podział co na poprzednich ćwiczeniach
+# createDataPartition(): numery 75% próbek do treningu, losowane osobno w każdej klasie
+idx_tr <- createDataPartition(y, p = 0.75, list = FALSE)[, 1]
+y_tr <- y[idx_tr]                       # klasy próbek treningowych
+y_te <- y[-idx_tr]                      # klasy próbek testowych (minus: wszystkie poza treningowymi)
+
+prevalence_tr <- colMeans(X[idx_tr, ] > 0)   # częstość występowania każdej cechy w treningu
+keep <- names(prevalence_tr)[prevalence_tr >= 0.10]   # cechy obecne w co najmniej 10% próbek treningowych
+
+# CLR: logarytm (z dodaną stałą 1e-6, bo log(0) nie istnieje) minus średnia logarytmów w próbce
+clr <- function(M) {
+  L <- log(as.matrix(M) + 1e-6)         # logarytm każdej wartości
+  L - rowMeans(L)                       # od każdego wiersza (próbki) odejmujemy jego średnią
+}
+Z_tr <- clr(X[idx_tr, keep])            # trening po filtrze i CLR
+Z_te <- clr(X[-idx_tr, keep])           # test: te same cechy; CLR liczy się w każdej próbce osobno
+dim(Z_tr)                               # próbki × cechy w treningu
+dim(Z_te)                               # próbki × cechy w teście
+
+set.seed(42)                            # ziarno: ten sam podział na części co na Ćwiczeniach 6–8
+parts <- createFolds(y_tr, k = 5, returnTrain = TRUE)   # 5 części warstwowych
+ctrl <- trainControl(method = "cv", index = parts,      # walidacja na tych częściach
+                     classProbs = TRUE,                 # prawdopodobieństwa klas (potrzebne do AUC)
+                     summaryFunction = twoClassSummary) # AUC w każdej części (kolumna ROC)
+```
+
+# 1. Regresja logistyczna z karą
+
+Przy około 200 cechach regresja logistyczna bez ograniczeń dopasowuje się do szumu
+(dlatego na Ćwiczeniach 6 otrzymywała jako cechy tylko 10 składowych PCA). Regularyzacja (ang.
+*regularization*) dodaje karę za duże współczynniki. Siłę kary ustala λ (`lambda`): im
+większa, tym mniejsze współczynniki. Rodzaj kary ustala α (`alpha`): **lasso** (α = 1) część
+współczynników zeruje, czyli jednocześnie wybiera cechy; **regresja grzbietowa** (ang. *ridge*, α = 0) zmniejsza wszystkie,
+żadnego nie zerując; **elastic net** (α = 0,5) łączy obie kary. Obie wartości dobieramy
+walidacją krzyżową, a cechy standaryzujemy w każdej części (`preProcess`), bo kara zależy od
+skali cech.
+
+```{r siatka, fig.width=7, fig.height=4}
+grid <- expand.grid(alpha = c(0, 0.5, 1),                    # ridge, elastic net, lasso
+                    lambda = 10^seq(-3, 1, length.out = 10)) # 10 wartości λ od 0,001 do 10
+fit_en <- train(Z_tr, y_tr, method = "glmnet",               # regresja logistyczna z karą
+                preProcess = c("center", "scale"),           # standaryzacja w każdej części
+                metric = "ROC", trControl = ctrl,            # wybór według średniego AUC, te same części
+                tuneGrid = grid)                             # 3 × 10 = 30 kombinacji
+fit_en$bestTune                         # wybrana kombinacja α i λ
+max(fit_en$results$ROC)                 # średnie AUC najlepszej kombinacji
+ggplot(fit_en) + scale_x_log10()        # AUC w zależności od λ (skala logarytmiczna), osobno dla każdej α
+```
+
+**Na co patrzeć.** Na wykresie *Mixing Percentage* to α, *Regularization Parameter* to λ, a *ROC (Cross-Validation)* to średnie AUC w walidacji krzyżowej. Przy słabej karze (lewa strona) model łatwiej dopasowuje się do szumu, przy
+bardzo silnej (prawa strona) jest zbyt ograniczony: lasso i elastic net zerują wtedy wszystkie
+współczynniki, model przypisuje każdej próbce to samo prawdopodobieństwo i AUC spada do 0,5.
+Regresja grzbietowa nie zeruje współczynników, więc jej AUC przy silnej karze maleje tylko
+nieznacznie.
+
+🔧 **Do sprawdzenia.** Zmienić w bloku `siatka` wartości `alpha = c(0, 0.5, 1)` na
+`c(0, 0.25, 0.5, 0.75, 1)` i uruchomić blok ponownie. Czy pośrednie wartości α dają wyraźnie
+wyższe AUC? Przed dalszą pracą przywrócić pierwotną siatkę i uruchomić blok jeszcze raz.
+
+Które taksony zostały w modelu końcowym (dopasowanym na całym treningu z wybranymi α i λ):
+
+```{r wspolczynniki}
+b <- coef(fit_en$finalModel, s = fit_en$bestTune$lambda)[-1, 1]   # współczynniki przy wybranej λ; [-1] bez wyrazu wolnego
+sum(b != 0)                             # liczba taksonów z niezerowym współczynnikiem
+head(sort(b[b != 0]), 5)                # 5 współczynników najbardziej ujemnych: wyższa wartość → mniejsze P(T2D)
+tail(sort(b[b != 0]), 5)                # 5 najbardziej dodatnich: wyższa wartość → większe P(T2D)
+```
+
+**Na co patrzeć.** Cechy są standaryzowane, więc wielkości współczynników różnych taksonów
+można porównywać. Lista taksonów z jednego dopasowania zależy od tego, które próbki trafiły do
+treningu: przy innym podziale część taksonów by się zmieniła, zwłaszcza w grupie taksonów
+skorelowanych ze sobą. Nie jest to więc pewna lista biomarkerów.
+
+> **✏️ Zadanie 1.** Dopasować samo lasso (to samo wywołanie `train()` z
+> `tuneGrid = grid[grid$alpha == 1, ]`) i policzyć, ile taksonów ma niezerowy współczynnik
+> w modelu końcowym. Ile cech z około 200 wystarcza lasso i jakie ma AUC w porównaniu
+> z najlepszą kombinacją z siatki?
+
+```{r zadanie-1}
+# miejsce na kod do Zadania 1
+
+```
+
+# 2. Drugi kandydat i wybór modelu
+
+Drugim kandydatem jest las losowy (zespół drzew decyzyjnych, z których każde uczy się na próbie
+bootstrapowej i w każdym podziale wybiera spośród losowego podzbioru `mtry` cech), oceniany na
+tych samych częściach. Model
+wybieramy wyłącznie na podstawie walidacji krzyżowej na treningu.
+
+```{r las}
+set.seed(42)                            # ziarno: losowanie prób bootstrapowych i cech w lesie
+fit_rf <- train(Z_tr, y_tr, method = "rf", metric = "ROC", trControl = ctrl,   # las losowy, te same części
+                tuneGrid = data.frame(mtry = c(7, 14, 28)), ntree = 300)       # sprawdzane mtry, 300 drzew
+
+res <- resamples(list(elastic_net = fit_en, random_forest = fit_rf))   # AUC z 5 części dla obu modeli
+summary(res, metric = "ROC")            # najmniejsze, średnie i największe AUC w części
+auc_cv <- c(elastic_net = max(fit_en$results$ROC), random_forest = max(fit_rf$results$ROC))   # AUC CV obu kandydatów
+chosen <- names(which.max(auc_cv))      # nazwa modelu o wyższym AUC CV
+chosen                                  # wybrany model
+```
+
+**Na co patrzeć.** Różnica AUC rzędu kilku setnych jest zwykle mniejsza niż rozrzut wyników
+między częściami; wybór jest wtedy w praktyce remisem rozstrzygniętym prostą regułą „wyższe AUC
+CV”. Przy remisie można też wybrać model prostszy lub łatwiejszy do interpretacji.
+
+Wynik „najlepszy z siatki” jest nieco zbyt optymistyczny: te same części posłużyły do wyboru
+hiperparametrów i do oceny, a największy z kilkudziesięciu wyników jest zawyżony przez sam wybór
+maksimum. Wiarygodną ocenę daje dopiero zbiór, który nie brał udziału w żadnym wyborze: zbiór
+testowy. (Inny sposób to zagnieżdżona walidacja krzyżowa, ang. *nested cross-validation*, w której
+strojenie powtarza się wewnątrz każdej części; w tym kursie zastępuje ją zbiór testowy.)
+
+# 3. Jednorazowa ocena na teście
+
+Funkcja `train()` dopasowała już wybrany model na całym zbiorze treningowym z najlepszymi
+hiperparametrami. Oceniamy go na teście jeden raz. Po tej ocenie modelu już nie zmieniamy:
+gdybyśmy poprawiali go na podstawie wyniku testu, test przestałby być niezależny.
+
+```{r test}
+fit_final <- list(elastic_net = fit_en, random_forest = fit_rf)[[chosen]]   # wybrany model
+p_te <- predict(fit_final, Z_te, type = "prob")[, "T2D"]   # prawdopodobieństwo T2D dla próbek testowych
+roc_te <- roc(y_te, p_te, levels = c("control", "T2D"), direction = "<")   # krzywa ROC na teście
+auc(roc_te)                             # AUC na teście
+cm <- confusionMatrix(predict(fit_final, Z_te), y_te, positive = "T2D")   # macierz pomyłek przy progu 0,5
+cm$table                                # wiersze: klasa przewidziana, kolumny: klasa prawdziwa
+round(c(cm$overall["Accuracy"], cm$byClass[c("Sensitivity", "Specificity")]), 3)   # dokładność, czułość, swoistość
+```
+
+**Na co patrzeć.** Test obejmuje tylko około 85 próbek, więc jego wynik też zależy od tego,
+które próbki do niego trafiły: przy innym podziale AUC testu mogłoby się różnić o kilka
+setnych. Dlatego w raporcie podaje się wynik testu razem z wynikiem walidacji krzyżowej i jej
+rozrzutem między częściami.
+
+> **✏️ Zadanie 2.** Policzyć różnicę między AUC wybranego modelu w walidacji krzyżowej
+> (`auc_cv[chosen]`) a AUC na teście (`auc(roc_te)`). Która ocena jest wyższa i z jakiego
+> powodu ocena z walidacji może być zawyżona?
+
+```{r zadanie-2}
+# miejsce na kod do Zadania 2
+
+```
+
+> **✏️ Zadanie 3.** Policzyć dokładność klasyfikatora bazowego na teście, który każdej próbce
+> przypisuje klasę control, liczniejszą w treningu. O ile wybrany model jest od niego lepszy?
+
+```{r zadanie-3}
+# miejsce na kod do Zadania 3
+
+```
+
+# 4. Tabela zbiorcza
+
+Tabela w układzie, który warto przenieść do raportu projektu: AUC CV z rozrzutem między częściami
+(najmniejsze i największe AUC w części) oraz AUC testu. Model, który nie został wybrany, nie ma
+wyniku na teście.
+
+```{r tabela}
+data.frame(model = names(auc_cv),                       # nazwy kandydatów
+           AUC_CV = round(auc_cv, 3),                   # najlepszy wynik z siatki w walidacji krzyżowej
+           AUC_CV_min = round(c(min(fit_en$resample$ROC), min(fit_rf$resample$ROC)), 3),   # najmniejsze AUC w części
+           AUC_CV_max = round(c(max(fit_en$resample$ROC), max(fit_rf$resample$ROC)), 3),   # największe AUC w części
+           AUC_test = ifelse(names(auc_cv) == chosen, round(as.numeric(auc(roc_te)), 3), NA),   # test tylko dla wybranego
+           row.names = NULL)                            # zwykła numeracja wierszy
+```
+
+Pełny potok, który grupy przenoszą na własne kohorty: podział warstwowy → filtr cech i CLR
+wyznaczone na treningu → kilka modeli w tych samych częściach walidacji krzyżowej (standaryzacja
+i strojenie wewnątrz walidacji) → wybór jednego modelu według AUC CV → jedna ocena na teście →
+tabela z AUC CV, jego rozrzutem między częściami i AUC testu, uzupełniona w raporcie o dokładność
+klasyfikatora bazowego (Zadanie 3).
