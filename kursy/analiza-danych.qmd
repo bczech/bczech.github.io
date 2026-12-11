@@ -12,6 +12,12 @@ budowa modelu i jego ocena.
 
 ## Materiały
 
+### Zaliczenie przedmiotu {.mat-sub}
+
+::: {.mat-list}
+[[]{.mat-ic .bi .bi-file-earmark-pdf-fill}[Projekt zaliczeniowy: zasady, prezentacje i terminy[PDF]{.mat-meta}]{.mat-tt}[Pobierz]{.mat-dl}](analiza-danych/projekt-zaliczeniowy.pdf){.mat-item}
+:::
+
 ### Wykłady {.mat-sub}
 
 ::: {.mat-list}
